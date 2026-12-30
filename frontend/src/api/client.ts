@@ -1,76 +1,46 @@
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
-const PROJECT_ID = import.meta.env.VITE_PROJECT_ID || '00000000-0000-0000-0000-000000000000';
-const API_KEY = import.meta.env.VITE_API_KEY; // Optional Bearer key for demo/backend auth
-const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true';
+import type { ErrorRecord } from '../types';
 
-interface ApiResponse {
-  errors: any[];
-  total: number;
-  page: number;
-  per_page: number;
+export interface Connection {
+  projectId: string;
+  apiKey: string;
 }
 
-interface ErrorDetail {
-  id: string;
-  hash: string;
-  message: string;
-  count: number;
-  first_seen_at: string;
-  last_seen_at: string;
-  stack: string;
-  context: Record<string, any>;
+const STORAGE_KEY = 'faultreport.connection';
+
+// Kept for this browser tab only.
+export function loadConnection(): Connection | null {
+  const saved = sessionStorage.getItem(STORAGE_KEY);
+  return saved ? (JSON.parse(saved) as Connection) : null;
 }
 
-export async function listErrors(projectId: string = PROJECT_ID, page = 1): Promise<ApiResponse> {
-  // Explicit mock mode
-  if (USE_MOCK) {
-    return mockErrors(page);
-  }
+export function saveConnection(connection: Connection) {
+  sessionStorage.setItem(STORAGE_KEY, JSON.stringify(connection));
+}
 
+export function clearConnection() {
+  sessionStorage.removeItem(STORAGE_KEY);
+}
+
+async function get<T>(connection: Connection, path: string): Promise<T> {
+  const project = encodeURIComponent(connection.projectId);
+  let res: Response;
   try {
-    const res = await fetch(`${API_BASE}/api/projects/${projectId}/errors?page=${page}&per_page=20`, {
-      headers: API_KEY ? { Authorization: `Bearer ${API_KEY}` } : undefined,
+    res = await fetch(`/api/projects/${project}${path}`, {
+      headers: { Authorization: `Bearer ${connection.apiKey}` },
     });
-    if (!res.ok) {
-      throw new Error(`Failed to fetch errors (status ${res.status})`);
-    }
-    return res.json();
-  } catch (err) {
-    if (import.meta.env.DEV) {
-      // Keep console noise in dev only
-      console.warn('Error fetching errors, using mock data:', err);
-    }
-    return mockErrors(page);
+  } catch {
+    throw new Error('Could not reach the FaultReport server.');
   }
+  if (res.status === 401) throw new Error('That API key does not match this project.');
+  if (res.status === 404) throw new Error('Not found. Check the project ID.');
+  if (!res.ok) throw new Error(`The server returned an error (${res.status}).`);
+  return (await res.json()) as T;
 }
 
-export async function getError(projectId: string = PROJECT_ID, errorId: string): Promise<ErrorDetail> {
-  const res = await fetch(`${API_BASE}/api/projects/${projectId}/errors/${errorId}`, {
-    headers: API_KEY ? { Authorization: `Bearer ${API_KEY}` } : undefined,
-  });
-  if (!res.ok) throw new Error('Failed to fetch error');
-  return res.json();
+export async function listErrors(connection: Connection): Promise<ErrorRecord[]> {
+  return (await get<{ errors: ErrorRecord[] }>(connection, '/errors')).errors;
 }
 
-export async function getErrorDetails(projectId: string = PROJECT_ID, errorId: string): Promise<ErrorDetail> {
-  return getError(projectId, errorId);
-}
-
-function mockErrors(page: number): ApiResponse {
-  const now = new Date().toISOString();
-  return {
-    errors: [{
-      id: 'mock-error-1',
-      hash: 'mockhash123',
-      message: 'Backend unreachable — showing mock data',
-      count: 1,
-      first_seen_at: now,
-      last_seen_at: now,
-      stack: 'stack not available',
-      context: {},
-    }],
-    total: 1,
-    page,
-    per_page: 20,
-  };
+export function getError(connection: Connection, errorId: string): Promise<ErrorRecord> {
+  return get(connection, `/errors/${encodeURIComponent(errorId)}`);
 }

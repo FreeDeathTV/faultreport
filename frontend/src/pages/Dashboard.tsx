@@ -1,41 +1,26 @@
 import { useEffect, useState } from 'react';
-import { Layout } from '../components/Layout';
+import { listErrors, type Connection } from '../api/client';
+import { ErrorBanner } from '../components/ErrorBanner';
 import { ErrorList } from '../components/ErrorList';
-import { listErrors } from '../api/client';
-import { useNavigate } from 'react-router-dom';
 import type { ErrorRecord } from '../types';
 
-export function Dashboard() {
-  const [errors, setErrors] = useState<ErrorRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const navigate = useNavigate();
+export function Dashboard({ connection }: { connection: Connection }) {
+  const [errors, setErrors] = useState<ErrorRecord[] | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
 
   useEffect(() => {
-    listErrors('dummy-project')
-      .then((response) => setErrors(response.errors))
-      .catch((err) => setError(err.message ?? 'Failed to load'))
-      .finally(() => setLoading(false));
-  }, []);
+    listErrors(connection)
+      .then(setErrors)
+      .catch((err: Error) => setFailure(err.message));
+  }, [connection]);
 
   return (
-    <Layout>
-      <div className="p-8">
-        <h2 className="text-2xl font-bold mb-6">Recent Errors</h2>
-        {loading && <p>Loading...</p>}
-        {!loading && error && (
-          <div className="rounded border border-red-200 bg-red-50 text-red-800 p-3 mb-4">
-            Could not load errors (is the backend running at {import.meta.env.VITE_API_URL || 'http://localhost:8000'}?).
-          </div>
-        )}
-        {!loading && !error && (
-  <ErrorList
-    errors={errors}
-    onRowClick={(errorId: string) => navigate(`/dashboard/${errorId}`)}
-  />
-)}
-      </div>
-    </Layout>
+    <>
+      <h1 className="text-2xl font-bold mb-6">Recent errors</h1>
+      {failure && <ErrorBanner message={failure} />}
+      {!failure && !errors && <p>Loading…</p>}
+      {errors?.length === 0 && <p>No errors reported yet.</p>}
+      {errors && errors.length > 0 && <ErrorList errors={errors} />}
+    </>
   );
 }
-
