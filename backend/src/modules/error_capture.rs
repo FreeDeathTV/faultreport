@@ -1,9 +1,6 @@
-use anyhow::Result;
+use crate::error::{FaultReportError, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Sha256, Digest};
-use hex;
-use crate::error::FaultReportError;
-// Removed unused Uuid
+use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
 pub struct RawError {
@@ -35,10 +32,10 @@ pub struct NormalizedError {
 
 pub fn validate(raw: &RawError) -> Result<()> {
     if raw.message.trim().is_empty() || raw.message.len() > 1024 {
-        return Err(FaultReportError::Validation("Invalid message".to_string()).into());
+        return Err(FaultReportError::Validation("Invalid message".to_string()));
     }
     if raw.context.url.len() > 2048 {
-        return Err(FaultReportError::Validation("URL too long".to_string()).into());
+        return Err(FaultReportError::Validation("URL too long".to_string()));
     }
     Ok(())
 }
@@ -59,14 +56,21 @@ pub fn normalize(raw: &RawError) -> Result<NormalizedError> {
     })
 }
 
-// IMMUTABLE from ARCHITECTURE.md 4.1
+/// Errors with the same message, first 10 stack lines and URL (ignoring query and
+/// fragment) are grouped. Changing this splits every existing group.
 pub fn compute_hash(message: &str, stack: &str, url: &str) -> String {
     let message_trim = message.trim();
 
     let stack_frames: Vec<&str> = stack.lines().take(10).collect();
     let stack_clean = stack_frames.join("\n");
 
-    let url_clean = url.split('?').next().unwrap_or(url).split('#').next().unwrap_or(url);
+    let url_clean = url
+        .split('?')
+        .next()
+        .unwrap_or(url)
+        .split('#')
+        .next()
+        .unwrap_or(url);
 
     let input = format!("{}\n{}\n{}", message_trim, stack_clean, url_clean);
     let mut hasher = Sha256::new();
@@ -111,7 +115,8 @@ mod tests {
 
     #[test]
     fn test_hash_first_10_frames() {
-        let long_stack = "f1\nf2\nf3\nf4\nf5\nf6\nf7\nf8\nf9\nf10\nf11\nf12\nf13\nf14\nf15".to_string();
+        let long_stack =
+            "f1\nf2\nf3\nf4\nf5\nf6\nf7\nf8\nf9\nf10\nf11\nf12\nf13\nf14\nf15".to_string();
         let short_stack = "f1\nf2\nf3\nf4\nf5\nf6\nf7\nf8\nf9\nf10".to_string();
         let msg = "err";
         let url = "https://test.com";
@@ -121,4 +126,3 @@ mod tests {
         );
     }
 }
-

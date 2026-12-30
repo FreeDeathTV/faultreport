@@ -1,32 +1,27 @@
-import { ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
+import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 
 interface LayoutProps {
   children: ReactNode;
+  onDisconnect?: () => void;
 }
 
-export function Layout({ children }: LayoutProps) {
-  const navigate = useNavigate();
-
-  const handleHome = () => {
-    navigate('/dashboard');
-  };
-
+export function Layout({ children, onDisconnect }: LayoutProps) {
   return (
     <div className="min-h-screen bg-gray-50">
       <header className="bg-white shadow">
         <div className="max-w-7xl mx-auto py-6 px-4 flex justify-between items-center">
-          <h1 className="text-3xl font-bold text-gray-900">FaultReport</h1>
-          <button
-            onClick={handleHome}
-            className="bg-blue-500 text-white px-4 py-2 rounded hover:bg-blue-600"
-          >
-            Dashboard
-          </button>
+          <Link to="/" className="text-3xl font-bold text-gray-900">
+            FaultReport
+          </Link>
+          {onDisconnect && (
+            <button onClick={onDisconnect} className="text-blue-600 hover:underline">
+              Switch project
+            </button>
+          )}
         </div>
       </header>
-      <main>{children}</main>
+      <main className="max-w-7xl mx-auto py-8 px-4">{children}</main>
     </div>
   );
 }
-
