@@ -1,6 +1,6 @@
 use crate::api_key::{generate_api_key, hash_api_key};
 use crate::error::{FaultReportError, Result};
-use sqlx::PgPool;
+use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 const MAX_PROJECTS_PER_USER: i64 = 10;
@@ -57,30 +57,83 @@ pub async fn create_project(pool: &PgPool, user_id: Uuid, name: &str) -> Result<
     Ok((project_id, key))
 }
 
-/// Return the id of the project the key belongs to.
-pub async fn verify_api_key(pool: &PgPool, key: &str) -> Result<Uuid> {
-    let found = sqlx::query_scalar(
-        "SELECT id FROM projects WHERE api_key_hash = $1 AND api_key_salt = '' AND revoked_at IS NULL",
+/// What a key gives access to.
+#[derive(Clone, Copy, FromRow)]
+pub struct KeyAccess {
+    pub project_id: Uuid,
+    pub number: i64,
+    /// False for report keys, which can only send errors.
+    pub full: bool,
+}
+
+pub async fn check_key(pool: &PgPool, key: &str) -> Result<KeyAccess> {
+    let found = sqlx::query_as(
+        "SELECT id AS project_id, number, TRUE AS full FROM projects
+         WHERE api_key_hash = $1 AND api_key_salt = '' AND revoked_at IS NULL
+         UNION ALL
+         SELECT id, number, FALSE FROM projects WHERE report_key = $2 AND revoked_at IS NULL",
     )
     .bind(hash_api_key(key, ""))
+    .bind(key)
     .fetch_optional(pool)
     .await?;
-    if let Some(id) = found {
-        return Ok(id);
+    if let Some(access) = found {
+        return Ok(access);
     }
 
     // Keys made by older versions can only be checked against each salt.
-    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
-        "SELECT id, api_key_hash, api_key_salt FROM projects
+    let rows: Vec<(Uuid, i64, String, String)> = sqlx::query_as(
+        "SELECT id, number, api_key_hash, api_key_salt FROM projects
          WHERE api_key_salt <> '' AND revoked_at IS NULL",
     )
     .fetch_all(pool)
     .await?;
 
     rows.into_iter()
-        .find(|(_, hash, salt)| hash_api_key(key, salt) == *hash)
-        .map(|(id, _, _)| id)
+        .find(|(_, _, hash, salt)| hash_api_key(key, salt) == *hash)
+        .map(|(project_id, number, _, _)| KeyAccess {
+            project_id,
+            number,
+            full: true,
+        })
         .ok_or(FaultReportError::InvalidApiKey)
+}
+
+#[derive(FromRow)]
+pub struct Project {
+    pub name: String,
+    pub number: i64,
+    pub report_key: String,
+}
+
+impl Project {
+    /// The address, including the report key, that Sentry's SDKs are set up with.
+    pub fn dsn(&self, public_url: &str) -> String {
+        let (scheme, host) = public_url
+            .split_once("://")
+            .unwrap_or(("https", public_url));
+        format!("{scheme}://{}@{host}/{}", self.report_key, self.number)
+    }
+}
+
+pub async fn get_project(pool: &PgPool, project_id: Uuid) -> Result<Project> {
+    sqlx::query_as("SELECT name, number, report_key FROM projects WHERE id = $1")
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(FaultReportError::NotFound)
+}
+
+/// Replace a project's report key, for example if it is being abused.
+pub async fn rotate_report_key(pool: &PgPool, project_id: Uuid) -> Result<Project> {
+    sqlx::query_as(
+        "UPDATE projects SET report_key = DEFAULT WHERE id = $1
+         RETURNING name, number, report_key",
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(FaultReportError::NotFound)
 }
 
 /// Replace a project's API key, returning the new one.

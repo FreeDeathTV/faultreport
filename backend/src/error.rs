@@ -1,4 +1,7 @@
-use actix_web::{http::StatusCode, HttpResponse, ResponseError};
+use actix_web::{
+    http::{header, StatusCode},
+    HttpResponse, ResponseError,
+};
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, FaultReportError>;
@@ -13,6 +16,8 @@ pub enum FaultReportError {
     RateLimitExceeded,
     #[error("Invalid API key")]
     InvalidApiKey,
+    #[error("This key can only report errors")]
+    ReportOnly,
     #[error("Unauthorized")]
     Unauthorized,
     #[error("Request is larger than 256 KB")]
@@ -32,6 +37,7 @@ impl ResponseError for FaultReportError {
             Self::Validation(_) => StatusCode::BAD_REQUEST,
             Self::RateLimitExceeded => StatusCode::TOO_MANY_REQUESTS,
             Self::InvalidApiKey | Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::ReportOnly => StatusCode::FORBIDDEN,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Database(e) if is_unavailable(e) => StatusCode::SERVICE_UNAVAILABLE,
@@ -51,6 +57,12 @@ impl ResponseError for FaultReportError {
         } else {
             self.to_string()
         };
-        HttpResponse::build(self.status_code()).json(serde_json::json!({ "error": message }))
+        let mut response = HttpResponse::build(self.status_code());
+        if matches!(self, Self::RateLimitExceeded) {
+            // The limit resets on the hour. Sentry's SDKs pause until then.
+            let seconds = 3600 - chrono::Utc::now().timestamp().rem_euclid(3600);
+            response.insert_header((header::RETRY_AFTER, seconds));
+        }
+        response.json(serde_json::json!({ "error": message }))
     }
 }

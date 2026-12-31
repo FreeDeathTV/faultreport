@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { listErrors, type Connection } from '../api/client';
+import { getProject, type Connection } from '../api/client';
 import { ErrorBanner } from '../components/ErrorBanner';
 
 export function Connect({ onConnect }: { onConnect: (connection: Connection) => void }) {
@@ -14,7 +14,7 @@ export function Connect({ onConnect }: { onConnect: (connection: Connection) => 
     setChecking(true);
     setFailure(null);
     try {
-      await listErrors(connection);
+      await getProject(connection);
       onConnect(connection);
     } catch (err) {
       setFailure((err as Error).message);
