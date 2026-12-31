@@ -1,7 +1,11 @@
 use crate::config::Config;
+use crate::error::FaultReportError;
 use crate::handlers;
 use actix_cors::Cors;
-use actix_web::{http::header, middleware::DefaultHeaders, web};
+use actix_web::{error::JsonPayloadError, http::header, middleware::DefaultHeaders, web};
+
+/// Largest request accepted. A report's stack is cut well below this.
+const MAX_BODY_BYTES: usize = 256 * 1024;
 
 pub fn config(config: &Config) -> impl Fn(&mut web::ServiceConfig) + Clone {
     let allowed = config.allowed_origins.clone();
@@ -28,6 +32,17 @@ pub fn config(config: &Config) -> impl Fn(&mut web::ServiceConfig) + Clone {
 
         cfg.service(
             web::scope("/api")
+                .app_data(
+                    web::JsonConfig::default()
+                        .limit(MAX_BODY_BYTES)
+                        .error_handler(|e, _| match e {
+                            JsonPayloadError::Overflow { .. }
+                            | JsonPayloadError::OverflowKnownLength { .. } => {
+                                FaultReportError::TooLarge.into()
+                            }
+                            e => FaultReportError::Validation(e.to_string()).into(),
+                        }),
+                )
                 .wrap(cors)
                 .wrap(security_headers)
                 .route("/health", web::get().to(handlers::health))

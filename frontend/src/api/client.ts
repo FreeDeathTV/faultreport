@@ -1,4 +1,4 @@
-import type { ErrorRecord } from '../types';
+import type { ErrorRecord, ErrorSummary } from '../types';
 
 export interface Connection {
   projectId: string;
@@ -37,8 +37,8 @@ async function get<T>(connection: Connection, path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-export async function listErrors(connection: Connection): Promise<ErrorRecord[]> {
-  return (await get<{ errors: ErrorRecord[] }>(connection, '/errors')).errors;
+export async function listErrors(connection: Connection): Promise<ErrorSummary[]> {
+  return (await get<{ errors: ErrorSummary[] }>(connection, '/errors')).errors;
 }
 
 export function getError(connection: Connection, errorId: string): Promise<ErrorRecord> {

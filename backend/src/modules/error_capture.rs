@@ -1,5 +1,6 @@
 use crate::error::{FaultReportError, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
@@ -19,19 +20,22 @@ pub struct ErrorContext {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
     #[serde(flatten)]
-    pub custom: serde_json::Value,
+    pub custom: Value,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Clone)]
 pub struct NormalizedError {
     pub message: String,
     pub stack: String,
-    pub context: ErrorContext,
+    pub context: Value,
     pub hash: String,
 }
 
+/// Longer stacks are cut, so that the error itself is still recorded.
+const MAX_STACK_BYTES: usize = 64 * 1024;
+
 pub fn validate(raw: &RawError) -> Result<()> {
-    if raw.message.trim().is_empty() || raw.message.len() > 1024 {
+    if without_nul(&raw.message).trim().is_empty() || raw.message.len() > 1024 {
         return Err(FaultReportError::Validation("Invalid message".to_string()));
     }
     if raw.context.url.len() > 2048 {
@@ -43,17 +47,49 @@ pub fn validate(raw: &RawError) -> Result<()> {
 pub fn normalize(raw: &RawError) -> Result<NormalizedError> {
     validate(raw)?;
 
-    let message = raw.message.trim().to_string();
-    let stack = raw.stack.clone().unwrap_or_default();
+    let message = without_nul(raw.message.trim());
+    let mut stack = without_nul(raw.stack.as_deref().unwrap_or_default());
+    if stack.len() > MAX_STACK_BYTES {
+        let end = (0..=MAX_STACK_BYTES)
+            .rev()
+            .find(|&i| stack.is_char_boundary(i))
+            .unwrap_or(0);
+        stack.truncate(end);
+    }
+    let mut context = serde_json::to_value(&raw.context)
+        .map_err(|e| FaultReportError::Validation(e.to_string()))?;
+    remove_nul(&mut context);
 
     let hash = compute_hash(&message, &stack, &raw.context.url);
 
     Ok(NormalizedError {
         message,
         stack,
-        context: raw.context.clone(),
+        context,
         hash,
     })
+}
+
+/// Postgres cannot store NUL characters in text or JSON.
+fn without_nul(s: &str) -> String {
+    s.replace('\0', "")
+}
+
+fn remove_nul(value: &mut Value) {
+    match value {
+        Value::String(s) if s.contains('\0') => *s = without_nul(s),
+        Value::Array(items) => items.iter_mut().for_each(remove_nul),
+        Value::Object(map) => {
+            if map.keys().any(|k| k.contains('\0')) {
+                *map = std::mem::take(map)
+                    .into_iter()
+                    .map(|(k, v)| (without_nul(&k), v))
+                    .collect();
+            }
+            map.values_mut().for_each(remove_nul);
+        }
+        _ => {}
+    }
 }
 
 /// Errors with the same message, first 10 stack lines and URL (ignoring query and

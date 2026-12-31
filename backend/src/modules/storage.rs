@@ -2,7 +2,7 @@ use crate::error::Result;
 use crate::modules::error_capture::NormalizedError;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::{types::Json, FromRow, PgPool};
+use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 pub const MAX_ERRORS_PER_HOUR: i64 = 10_000;
@@ -28,7 +28,7 @@ pub async fn persist(
     .bind(&error.hash)
     .bind(&error.message)
     .bind(&error.stack)
-    .bind(Json(&error.context))
+    .bind(&error.context)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -62,6 +62,17 @@ pub async fn consume_rate_limit(pool: &PgPool, project_id: Uuid) -> Result<bool>
     Ok(count <= MAX_ERRORS_PER_HOUR)
 }
 
+/// An error as listed: without its stack and context, which can be large.
+#[derive(Serialize, FromRow)]
+pub struct ErrorSummary {
+    pub id: Uuid,
+    pub hash: String,
+    pub message: String,
+    pub count: i64,
+    pub first_seen_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+}
+
 #[derive(Serialize, FromRow)]
 pub struct ErrorRecord {
     pub id: Uuid,
@@ -74,9 +85,10 @@ pub struct ErrorRecord {
     pub last_seen_at: DateTime<Utc>,
 }
 
-pub async fn list_errors(pool: &PgPool, project_id: Uuid, limit: i64) -> Result<Vec<ErrorRecord>> {
+pub async fn list_errors(pool: &PgPool, project_id: Uuid, limit: i64) -> Result<Vec<ErrorSummary>> {
     Ok(sqlx::query_as(
-        "SELECT * FROM errors WHERE project_id = $1 ORDER BY last_seen_at DESC LIMIT $2",
+        "SELECT id, hash, message, count, first_seen_at, last_seen_at
+         FROM errors WHERE project_id = $1 ORDER BY last_seen_at DESC LIMIT $2",
     )
     .bind(project_id)
     .bind(limit)

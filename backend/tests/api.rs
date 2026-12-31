@@ -5,7 +5,10 @@ use actix_web::{body::MessageBody, dev::ServiceResponse, http::Method, test, web
 use faultreport::{
     auth::cache::ApiKeyCache,
     config::Config,
-    modules::{alert::Alerter, projects, storage},
+    modules::{
+        alert::{self, Alerter},
+        projects, storage,
+    },
     orchestrator,
 };
 use httptest::{matchers::*, responders::*, Expectation, Server};
@@ -113,6 +116,8 @@ async fn rejects_bad_requests(pool: PgPool) {
         (submit(other_project, &key, "boom"), 401),
         (submit(project, &key, "  "), 400),
         (submit(project, &key, &"x".repeat(1025)), 400),
+        (submit(project, &key, "\0"), 400),
+        (submit(project, &key, &"x".repeat(300_000)), 413),
     ] {
         assert_eq!(test::call_service(&app, req).await.status(), expected);
     }
@@ -201,6 +206,30 @@ async fn spike_sends_exactly_one_slack_alert(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn many_spikes_send_a_limited_number_of_alerts(pool: PgPool) {
+    let slack = Server::run();
+    slack.expect(
+        Expectation::matching(request::body(not(matches("paused"))))
+            .times(alert::MAX_ALERTS as usize - 1)
+            .respond_with(status_code(200)),
+    );
+    slack.expect(
+        Expectation::matching(request::body(matches("paused")))
+            .times(1)
+            .respond_with(status_code(200)),
+    );
+    let app = app!(pool, Some(slack.url_str("/hook")));
+    let (project, key) = new_project(&pool).await;
+
+    for _ in 0..12 {
+        for n in 0..20 {
+            test::call_service(&app, submit(project, &key, &format!("error {n}"))).await;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+#[sqlx::test]
 async fn rotating_a_key_replaces_it(pool: PgPool) {
     let app = app!(pool, None);
     let (project, old) = new_project(&pool).await;
@@ -210,6 +239,46 @@ async fn rotating_a_key_replaces_it(pool: PgPool) {
     assert_eq!(res.status(), 401);
     let res = test::call_service(&app, submit(project, &new, "boom")).await;
     assert_eq!(res.status(), 201);
+}
+
+#[sqlx::test]
+async fn stores_awkward_reports(pool: PgPool) {
+    let app = app!(pool, None);
+    let (project, key) = new_project(&pool).await;
+    let uri = format!("/api/projects/{project}/errors");
+    let report = request(Method::POST, &uri, &key).set_json(json!({
+        "message": "bad\0 byte",
+        "stack": "é".repeat(50_000),
+        "context": { "url": "u\0", "a\0": [{ "b": "c\0" }] }
+    }));
+    let (status, body) = read(test::call_service(&app, report.to_request()).await).await;
+    assert_eq!(status, 201);
+
+    let uri = format!("{uri}/{}", body["id"].as_str().unwrap());
+    let res = test::call_service(&app, request(Method::GET, &uri, &key).to_request()).await;
+    let (_, detail) = read(res).await;
+    assert_eq!(detail["message"], "bad byte");
+    assert_eq!(detail["stack"].as_str().unwrap().len(), 64 * 1024);
+    assert_eq!(
+        detail["context"],
+        json!({ "url": "u", "a": [{ "b": "c" }] })
+    );
+}
+
+#[sqlx::test]
+async fn accepts_salted_keys_from_older_versions(pool: PgPool) {
+    let app = app!(pool, None);
+    let (project, _) = new_project(&pool).await;
+    sqlx::query("UPDATE projects SET api_key_hash = $1, api_key_salt = 'salt'")
+        .bind(faultreport::api_key::hash_api_key("frp_old", "salt"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let res = test::call_service(&app, submit(project, "frp_old", "boom")).await;
+    assert_eq!(res.status(), 201);
+    let res = test::call_service(&app, submit(project, "frp_other", "boom")).await;
+    assert_eq!(res.status(), 401);
 }
 
 // The only test that uses the process-wide Firebase settings.

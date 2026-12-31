@@ -1,9 +1,9 @@
 import { Link } from 'react-router-dom';
-import type { ErrorRecord } from '../types';
+import type { ErrorSummary } from '../types';
 
 const HEADINGS = ['Message', 'Count', 'First seen', 'Last seen'];
 
-export function ErrorList({ errors }: { errors: ErrorRecord[] }) {
+export function ErrorList({ errors }: { errors: ErrorSummary[] }) {
   return (
     <div className="overflow-x-auto bg-white rounded-lg shadow">
       <table className="min-w-full divide-y divide-gray-200 text-sm">

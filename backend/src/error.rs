@@ -15,8 +15,15 @@ pub enum FaultReportError {
     InvalidApiKey,
     #[error("Unauthorized")]
     Unauthorized,
+    #[error("Request is larger than 256 KB")]
+    TooLarge,
     #[error("Not found")]
     NotFound,
+}
+
+/// True when the database can't be reached, so retrying later may work.
+fn is_unavailable(e: &sqlx::Error) -> bool {
+    matches!(e, sqlx::Error::PoolTimedOut | sqlx::Error::Io(_))
 }
 
 impl ResponseError for FaultReportError {
@@ -25,7 +32,9 @@ impl ResponseError for FaultReportError {
             Self::Validation(_) => StatusCode::BAD_REQUEST,
             Self::RateLimitExceeded => StatusCode::TOO_MANY_REQUESTS,
             Self::InvalidApiKey | Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::NotFound => StatusCode::NOT_FOUND,
+            Self::Database(e) if is_unavailable(e) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -34,7 +43,11 @@ impl ResponseError for FaultReportError {
         // Log database details server-side; never send them to the client.
         let message = if let Self::Database(e) = self {
             tracing::error!("database error: {e}");
-            "Internal server error".to_string()
+            if is_unavailable(e) {
+                "Database unavailable, try again shortly".to_string()
+            } else {
+                "Internal server error".to_string()
+            }
         } else {
             self.to_string()
         };
