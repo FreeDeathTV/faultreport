@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react';
 import { listErrors, type Connection } from '../api/client';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { ErrorList } from '../components/ErrorList';
-import type { ErrorRecord } from '../types';
+import type { ErrorSummary } from '../types';
 
 export function Dashboard({ connection }: { connection: Connection }) {
-  const [errors, setErrors] = useState<ErrorRecord[] | null>(null);
+  const [errors, setErrors] = useState<ErrorSummary[] | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
 
   useEffect(() => {

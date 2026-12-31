@@ -11,6 +11,8 @@ pub fn generate_api_key() -> String {
     format!("frp_{random}")
 }
 
+/// Keys are long and random, so an unsalted hash is safe to look up directly.
+/// Keys made by older versions have a salt.
 pub fn hash_api_key(key: &str, salt: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(key.as_bytes());

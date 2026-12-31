@@ -51,6 +51,7 @@ pub async fn create_project(
     let token = bearer(&req).ok_or(FaultReportError::Unauthorized)?;
     let user = firebase::verify_firebase_token(token).await?;
     let user_id = projects::ensure_user(&pool, &user.uid, &user.email).await?;
+    projects::check_project_limit(&pool, user_id).await?;
     let (project_id, api_key) = projects::create_project(&pool, user_id, &body.name).await?;
 
     Ok(HttpResponse::Created().json(json!({ "project_id": project_id, "api_key": api_key })))
@@ -78,7 +79,7 @@ pub async fn submit_error(
     let hash = error.hash.clone();
     tokio::spawn(async move {
         if let Err(e) = alerter
-            .alert_on_spike(&pool, project_id, error_id, &error)
+            .alert_on_spike(&pool, project_id, error_id, count, &error)
             .await
         {
             tracing::error!("alerting failed: {e}");

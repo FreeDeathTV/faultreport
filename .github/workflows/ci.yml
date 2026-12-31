@@ -61,5 +61,15 @@ jobs:
             -d '{"message":"ci check","context":{"url":"https://example.com"}}'
           curl -fsS "$url" -H "Authorization: Bearer $key" | grep 'ci check'
           curl -fsS http://localhost:3000/ | grep '<title>FaultReport</title>'
+          echo "PROJECT=$id:$key" >> "$GITHUB_ENV"
+      - name: Load test through the dashboard's proxy
+        working-directory: backend
+        run: |
+          cargo run --locked --release --example load -- http://localhost:3000 5000 50 100 "$PROJECT" | tee load.txt
+          grep -q '{"201": 5000}' load.txt
+      - name: Recover when the backend and database are replaced
+        run: |
+          docker compose up --detach --wait --force-recreate postgres backend
+          curl -fsS "http://localhost:3000/api/projects/${PROJECT%%:*}/errors" -H "Authorization: Bearer ${PROJECT#*:}" | grep 'Load test error'
       - if: failure()
         run: docker compose logs
