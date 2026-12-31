@@ -5,6 +5,7 @@ import { Layout } from './components/Layout';
 import { Connect } from './pages/Connect';
 import { Dashboard } from './pages/Dashboard';
 import { ErrorDetail } from './pages/ErrorDetail';
+import { Setup } from './pages/Setup';
 
 export default function App() {
   const [connection, setConnection] = useState(loadConnection);
@@ -26,6 +27,7 @@ export default function App() {
           <Routes>
             <Route path="/" element={<Dashboard connection={connection} />} />
             <Route path="/errors/:errorId" element={<ErrorDetail connection={connection} />} />
+            <Route path="/setup" element={<Setup connection={connection} />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         ) : (

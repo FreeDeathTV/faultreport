@@ -62,6 +62,12 @@ jobs:
           curl -fsS "$url" -H "Authorization: Bearer $key" | grep 'ci check'
           curl -fsS http://localhost:3000/ | grep '<title>FaultReport</title>'
           echo "PROJECT=$id:$key" >> "$GITHUB_ENV"
+      - name: Report a crash with Sentry's own SDK
+        run: |
+          dsn=$(curl -fsS "http://localhost:3000/api/projects/${PROJECT%%:*}" -H "Authorization: Bearer ${PROJECT#*:}" | jq -r .dsn)
+          mkdir /tmp/sdk && cd /tmp/sdk && npm install --silent @sentry/node
+          DSN=$dsn node -e "require('@sentry/node').init({ dsn: process.env.DSN }); null.sdkcheck" || true
+          curl -fsS "http://localhost:3000/api/projects/${PROJECT%%:*}/errors" -H "Authorization: Bearer ${PROJECT#*:}" | grep sdkcheck
       - name: Load test through the dashboard's proxy
         working-directory: backend
         run: |

@@ -49,13 +49,7 @@ pub fn normalize(raw: &RawError) -> Result<NormalizedError> {
 
     let message = without_nul(raw.message.trim());
     let mut stack = without_nul(raw.stack.as_deref().unwrap_or_default());
-    if stack.len() > MAX_STACK_BYTES {
-        let end = (0..=MAX_STACK_BYTES)
-            .rev()
-            .find(|&i| stack.is_char_boundary(i))
-            .unwrap_or(0);
-        stack.truncate(end);
-    }
+    truncate(&mut stack, MAX_STACK_BYTES);
     let mut context = serde_json::to_value(&raw.context)
         .map_err(|e| FaultReportError::Validation(e.to_string()))?;
     remove_nul(&mut context);
@@ -70,12 +64,23 @@ pub fn normalize(raw: &RawError) -> Result<NormalizedError> {
     })
 }
 
+/// Cut text to at most this many bytes, without splitting a character.
+pub fn truncate(text: &mut String, max: usize) {
+    if text.len() > max {
+        let end = (0..=max)
+            .rev()
+            .find(|&i| text.is_char_boundary(i))
+            .unwrap_or(0);
+        text.truncate(end);
+    }
+}
+
 /// Postgres cannot store NUL characters in text or JSON.
-fn without_nul(s: &str) -> String {
+pub fn without_nul(s: &str) -> String {
     s.replace('\0', "")
 }
 
-fn remove_nul(value: &mut Value) {
+pub fn remove_nul(value: &mut Value) {
     match value {
         Value::String(s) if s.contains('\0') => *s = without_nul(s),
         Value::Array(items) => items.iter_mut().for_each(remove_nul),
@@ -108,10 +113,12 @@ pub fn compute_hash(message: &str, stack: &str, url: &str) -> String {
         .next()
         .unwrap_or(url);
 
-    let input = format!("{}\n{}\n{}", message_trim, stack_clean, url_clean);
-    let mut hasher = Sha256::new();
-    hasher.update(input.as_bytes());
-    hex::encode(hasher.finalize())
+    hash_parts(&[message_trim, &stack_clean, url_clean])
+}
+
+pub fn hash_parts<S: AsRef<str>>(parts: &[S]) -> String {
+    let parts: Vec<&str> = parts.iter().map(AsRef::as_ref).collect();
+    hex::encode(Sha256::digest(parts.join("\n")))
 }
 
 #[cfg(test)]

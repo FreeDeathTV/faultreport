@@ -9,14 +9,17 @@ const error = {
   stack: 'at app.js:1',
   context: { url: 'https://example.com' },
   count: 3,
+  status: 'active',
   first_seen_at: '2026-01-01T00:00:00Z',
   last_seen_at: '2026-01-01T00:00:00Z',
 };
 
-function mockServer(status: number, body: unknown = {}) {
-  const fetchMock = vi.fn(async (url: string) =>
-    Response.json(url.endsWith('/e1') ? error : body, { status }),
-  );
+function mockServer(status: number, errors: unknown[] = []) {
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url.includes('/errors/')) return Response.json(error, { status });
+    if (url.includes('/errors')) return Response.json({ errors }, { status });
+    return Response.json({ name: 'Shop', dsn: 'https://key@host/1' }, { status });
+  });
   vi.stubGlobal('fetch', fetchMock);
   return fetchMock;
 }
@@ -35,22 +38,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('opens a project, lists its errors and shows one', async () => {
-  const fetchMock = mockServer(200, { errors: [error] });
+it('opens a project, lists its errors and resolves one', async () => {
+  const fetchMock = mockServer(200, [error]);
   await openProject();
 
   await userEvent.click(await screen.findByRole('link', { name: 'boom' }));
   expect(await screen.findByText('at app.js:1')).toBeInTheDocument();
   expect(screen.getByText(/Seen 3 times/)).toBeInTheDocument();
-  expect(fetchMock).toHaveBeenLastCalledWith('/api/projects/p1/errors/e1', {
-    headers: { Authorization: 'Bearer frp_key' },
-  });
+
+  await userEvent.click(screen.getByRole('button', { name: 'Resolve' }));
+  expect(await screen.findByRole('button', { name: 'Reopen' })).toBeInTheDocument();
+  expect(fetchMock).toHaveBeenLastCalledWith(
+    '/api/projects/p1/errors/e1/status',
+    expect.objectContaining({ method: 'POST', body: '{"status":"resolved"}' }),
+  );
 });
 
-it('says when there are no errors', async () => {
-  mockServer(200, { errors: [] });
+it('leads a new project to its setup code', async () => {
+  mockServer(200);
   await openProject();
-  expect(await screen.findByText('No errors reported yet.')).toBeInTheDocument();
+  await userEvent.click(await screen.findByRole('link', { name: 'set one up' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'Python' }));
+  expect(screen.getByText(/sentry_sdk.init\(dsn="https:\/\/key@host\/1"\)/)).toBeInTheDocument();
 });
 
 it('shows a wrong key as a failure', async () => {

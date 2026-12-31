@@ -34,7 +34,8 @@ services:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     environment:
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-password}@postgres:5432/faultreport
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-localhost:3000}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:${BACKEND_PORT:-8000}}
+      RETENTION_DAYS: ${RETENTION_DAYS:-90}
       SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
     restart: unless-stopped
     healthcheck:

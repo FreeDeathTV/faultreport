@@ -3,11 +3,12 @@
 
 use actix_web::{body::MessageBody, dev::ServiceResponse, http::Method, test, web, App};
 use faultreport::{
-    auth::cache::ApiKeyCache,
+    auth::cache::KeyCache,
     config::Config,
     modules::{
         alert::{self, Alerter},
-        projects, storage,
+        projects, retention,
+        storage::{self, Status},
     },
     orchestrator,
 };
@@ -24,13 +25,15 @@ macro_rules! app {
         test::init_service(
             App::new()
                 .app_data(web::Data::new($pool.clone()))
-                .app_data(web::Data::new(ApiKeyCache::new(Duration::from_secs(300))))
+                .app_data(web::Data::new(KeyCache::new(Duration::from_secs(300))))
                 .app_data(web::Data::new(Alerter::new($webhook)))
-                .configure(orchestrator::config(&Config {
+                .app_data(web::Data::new(Config {
                     database_url: String::new(),
-                    allowed_origins: vec!["localhost:3000".to_string()],
+                    public_url: "https://errors.example.com".to_string(),
                     slack_webhook_url: None,
-                })),
+                    retention_days: None,
+                }))
+                .configure(orchestrator::config),
         )
         .await
     };
@@ -145,7 +148,9 @@ async fn simultaneous_first_reports_become_one_error(pool: PgPool) {
         task.await.unwrap().unwrap();
     }
 
-    let errors = storage::list_errors(&pool, project, 10).await.unwrap();
+    let errors = storage::list_errors(&pool, project, Status::Active, 10)
+        .await
+        .unwrap();
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].count, 20);
 }
@@ -279,6 +284,198 @@ async fn accepts_salted_keys_from_older_versions(pool: PgPool) {
     assert_eq!(res.status(), 201);
     let res = test::call_service(&app, submit(project, "frp_other", "boom")).await;
     assert_eq!(res.status(), 401);
+}
+
+/// The project's number and report key, taken from its DSN.
+async fn dsn_parts(pool: &PgPool, project: Uuid) -> (String, String) {
+    let dsn = projects::get_project(pool, project)
+        .await
+        .unwrap()
+        .dsn("https://errors.example.com");
+    let (key, address) = dsn
+        .strip_prefix("https://")
+        .unwrap()
+        .split_once('@')
+        .unwrap();
+    let number = address.strip_prefix("errors.example.com/").unwrap();
+    (number.to_string(), key.to_string())
+}
+
+#[sqlx::test]
+async fn report_keys_can_only_report(pool: PgPool) {
+    let app = app!(pool, None);
+    let (project, key) = new_project(&pool).await;
+    let (_, report_key) = dsn_parts(&pool, project).await;
+
+    let res = test::call_service(&app, submit(project, &report_key, "boom")).await;
+    let (status, body) = read(res).await;
+    assert_eq!(status, 201);
+    let error = body["id"].as_str().unwrap();
+
+    for (method, path) in [
+        (Method::GET, String::new()),
+        (Method::GET, "/errors".to_string()),
+        (Method::GET, format!("/errors/{error}")),
+        (Method::POST, format!("/errors/{error}/status")),
+    ] {
+        let uri = format!("/api/projects/{project}{path}");
+        for (key, expected) in [(&report_key, 403), (&key, 200)] {
+            let req = request(method.clone(), &uri, key)
+                .set_json(json!({ "status": "resolved" }))
+                .to_request();
+            assert_eq!(test::call_service(&app, req).await.status(), expected);
+        }
+    }
+
+    projects::rotate_report_key(&pool, project).await.unwrap();
+    assert_ne!(dsn_parts(&pool, project).await.1, report_key);
+}
+
+#[sqlx::test]
+async fn accepts_sentry_sdk_reports(pool: PgPool) {
+    let app = app!(pool, None);
+    let (project, key) = new_project(&pool).await;
+    let (number, report_key) = dsn_parts(&pool, project).await;
+    let (other_project, _) = new_project(&pool).await;
+    let (_, other_key) = dsn_parts(&pool, other_project).await;
+
+    let event = |user: u32| {
+        json!({ "event_id": "abc", "exception": { "values": [{
+            "type": "Error", "value": format!("User {user} not found"),
+            "stacktrace": { "frames": [{ "function": "find", "filename": "a.js", "lineno": 3 }] }
+        }]}})
+        .to_string()
+    };
+    let envelope = |user| format!("{{}}\n{{\"type\":\"event\"}}\n{}\n", event(user));
+    let post = |path: &str| test::TestRequest::post().uri(&format!("/api/{number}/{path}"));
+
+    // As sent by a browser, from any website.
+    let req = post(&format!(
+        "envelope/?sentry_version=7&sentry_key={report_key}"
+    ))
+    .insert_header(("Origin", "https://customer.example"))
+    .set_payload(envelope(1));
+    let res = test::call_service(&app, req.to_request()).await;
+    assert_eq!(
+        res.headers().get("Access-Control-Allow-Origin").unwrap(),
+        "*"
+    );
+    let (status, body) = read(res).await;
+    assert_eq!((status, &body["id"]), (200, &json!("abc")));
+
+    // As sent by a server, and by an old SDK.
+    let auth = |key: &str| {
+        (
+            "X-Sentry-Auth",
+            format!("Sentry sentry_version=7, sentry_key={key}"),
+        )
+    };
+    for req in [
+        post("envelope/").set_payload(envelope(2)),
+        post("store/").set_payload(event(3)),
+    ] {
+        let req = req.insert_header(auth(&report_key)).to_request();
+        assert_eq!(test::call_service(&app, req).await.status(), 200);
+    }
+
+    for (req, expected) in [
+        (post("envelope/").set_payload(envelope(1)), 401),
+        (
+            post("envelope/")
+                .insert_header(auth(&other_key))
+                .set_payload(envelope(1)),
+            401,
+        ),
+        (
+            post("envelope/")
+                .insert_header(auth(&report_key))
+                .set_payload("junk"),
+            400,
+        ),
+        (
+            post("envelope/")
+                .insert_header(auth(&report_key))
+                .set_payload("x".repeat(1_100_000)),
+            413,
+        ),
+    ] {
+        assert_eq!(
+            test::call_service(&app, req.to_request()).await.status(),
+            expected
+        );
+    }
+
+    let uri = format!("/api/projects/{project}/errors");
+    let res = test::call_service(&app, request(Method::GET, &uri, &key).to_request()).await;
+    let (_, list) = read(res).await;
+    assert_eq!(list["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(list["errors"][0]["count"], 3);
+    assert_eq!(list["errors"][0]["message"], "Error: User 1 not found");
+}
+
+#[sqlx::test]
+async fn resolved_errors_return_if_they_recur(pool: PgPool) {
+    let app = app!(pool, None);
+    let (project, key) = new_project(&pool).await;
+    let (_, body) = read(test::call_service(&app, submit(project, &key, "boom")).await).await;
+    let uri = format!("/api/projects/{project}/errors");
+    let listed = |status: Status| storage::list_errors(&pool, project, status, 10);
+
+    let status_uri = format!("{uri}/{}/status", body["id"].as_str().unwrap());
+    let req = request(Method::POST, &status_uri, &key).set_json(json!({ "status": "resolved" }));
+    assert_eq!(
+        test::call_service(&app, req.to_request()).await.status(),
+        200
+    );
+    assert_eq!(listed(Status::Active).await.unwrap().len(), 0);
+    let uri = format!("{uri}?status=resolved");
+    let res = test::call_service(&app, request(Method::GET, &uri, &key).to_request()).await;
+    assert_eq!(read(res).await.1["errors"][0]["status"], "resolved");
+
+    test::call_service(&app, submit(project, &key, "boom")).await;
+    let active = listed(Status::Active).await.unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].count, 2);
+}
+
+#[sqlx::test]
+async fn deletes_only_what_is_old(pool: PgPool) {
+    let app = app!(pool, None);
+    let (project, key) = new_project(&pool).await;
+    for message in ["old", "recurring", "new"] {
+        test::call_service(&app, submit(project, &key, message)).await;
+    }
+    sqlx::query("ALTER TABLE ledger DISABLE TRIGGER USER")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE ledger SET created_at = NOW() - INTERVAL '40 days'
+         WHERE error_id IN (SELECT id FROM errors WHERE message <> 'new')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE errors SET last_seen_at = NOW() - INTERVAL '40 days' WHERE message <> 'new'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    test::call_service(&app, submit(project, &key, "recurring")).await;
+
+    assert_eq!(retention::delete_older_than(&pool, 60).await.unwrap(), 0);
+    assert_eq!(retention::delete_older_than(&pool, 30).await.unwrap(), 1);
+    let left = storage::list_errors(&pool, project, Status::Active, 10)
+        .await
+        .unwrap();
+    let left: Vec<_> = left.iter().map(|e| (e.message.as_str(), e.count)).collect();
+    assert_eq!(left, [("recurring", 2), ("new", 1)]);
+    let ledger: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ledger")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(ledger, 2);
 }
 
 // The only test that uses the process-wide Firebase settings.
